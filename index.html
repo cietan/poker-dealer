@@ -435,6 +435,8 @@ kbd,.kno,.keys{display:none}
 @media (min-width:700px) and (min-height:600px){.stbanner b{font-size:22px}.stbanner span{font-size:18px}}
 
 /* 音声入力 */
+.vcol{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.25}.vst{font-size:12px;color:var(--gold)}
+.vbar{flex-wrap:wrap}.vnote{flex-basis:100%;font-size:13px;line-height:1.4;color:#ffb3b5;background:rgba(224,57,62,.12);border-radius:8px;padding:6px 10px}.vnote[hidden]{display:none}
 .mmic{flex:none;width:40px;min-height:40px;padding:0;border-radius:50%;display:grid;place-items:center;color:var(--mute)}
 .mmic.on{background:var(--red);border-color:var(--red);color:#fff;animation:micPulse 1.4s ease-in-out infinite}
 @keyframes micPulse{50%{box-shadow:0 0 0 6px rgba(224,57,62,.25)}}
@@ -752,7 +754,7 @@ function setupV(d){
   </div>
   <button class="bsum" data-a="lvOpen"><span class="note">ブラインド（${S.levels.length}レベル）・タップで編集</span><span class="num">${lvSum()}</span></button>`}
   <div class="assist"><span class="note">初心者サポート</span><button class="tgl ${NAV()?'on':''}" data-a="navT" aria-pressed="${NAV()}">配り方ナビ</button><button class="tgl ${S.voice?'on':''}" data-a="voiceT" aria-pressed="${!!S.voice}">読み上げ</button></div>
-  <div class="sh"><b>参加者 ${n}人</b><span class="note">上から順に時計回りの席順</span></div>
+  <div class="sh"><b>参加者 ${n}人</b><span class="note">上から順に時計回りの席順</span><span class="note" style="margin-left:auto">v3</span></div>
   <div class="pgrid pscroll">${S.players.map((p,i)=>`<div class="pin"><span class="pn num">${i+1}</span><input data-f="name" data-id="${p.id}" value="${esc(p.name)}" aria-label="${i+1}番目の名前"><input class="yomi" data-f="yomi" data-id="${p.id}" value="${esc(p.yomi||'')}" placeholder="${isKana(p.name)?'読み（不要）':'読み（ひらがな）'}" aria-label="${i+1}番目の読み"><button data-a="del" data-id="${p.id}" aria-label="削除">×</button></div>`).join('')}
     ${n<10?'<button data-a="add" class="addp">＋ 追加</button>':''}</div>
 `;
@@ -908,11 +910,11 @@ document.addEventListener('click',e=>{
     case'mic':
       if(dict){if(listening){dict.stop().catch(()=>{})}else{dict.start().catch(err=>{const r=String(err&&(err.code||err.message)||err);if(/not_granted/.test(r)){dict=null;vbar=true;vbarShow();toast('マイクが許可されませんでした。キーボードの音声入力を使えます')}})}}
       else if(rec&&listening){try{rec.stop()}catch(e){}}
-      else if(!vbar&&recStart()){}
+      else if(SR){vbar=false;recStart()}
       else{vbar=!vbar;vbarShow();if(vbar){const i=document.getElementById('vin');if(i)i.focus()}}
       break;
     case'vgo':clearTimeout(vT);vProcess(true);{const i=document.getElementById('vin');if(i)i.focus()}break;
-    case'vclose':vbar=false;vbarShow();break;
+    case'vclose':vbar=false;vNote='';srBlocked=false;vbarShow();break;
     case'view':S.view=S.view==='list'?'table':'list';render();save();break;
     case'logOpen':modal={t:'log'};render();break;
     case'clock':if(FX()){toast('ブラインド固定モードです（準備画面で変更）');break}modal={t:'clock'};render();break;
@@ -982,24 +984,42 @@ let dict=null,listening=false,vbar=false,vPartial='',vDone=0,vT=0;
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 let rec=null,srBlocked=false,recDone=false,recLast='',recT=0;
 function recFinish(text){if(recDone)return;recDone=true;clearTimeout(recT);vPartial='';const t=(text||'').trim();if(t)voiceCmd(t);else toast('聞き取れませんでした。もう一度マイクを押してください')}
+const SRERR={'not-allowed':'マイクの使用が許可されていません。iPhoneの「設定」→「アプリ」→「Safari」→「マイク」を「確認」か「許可」にしてください','service-not-allowed':'音声認識が使えない設定です。「設定」→「Siri」で「Siri」をオン、または「設定」→「一般」→「キーボード」→「音声入力」をオンにしてください','audio-capture':'マイクが使えません（通話中や、ほかのアプリが使用中かもしれません）','network':'音声認識に接続できません。ネット接続を確認してください','aborted':'音声認識が中断されました','language-not-supported':'日本語の音声認識が使えません'};
+let vNote='';
+function setNote(t){vNote=t;const n=document.getElementById('vnote');if(n){n.textContent=t;n.hidden=!t}}
+let recStage='';
+function stage(t){recStage=t;const e=document.getElementById('vstage');if(e)e.textContent=t}
+function recFail(msg){recDone=true;listening=false;clearTimeout(rec&&rec._wd);clearTimeout(rec&&rec._max);try{rec.abort()}catch(_){}vbarShow();toast(msg)}
 function recStart(){
-  if(!SR||srBlocked)return false;
+  if(!SR){toast('このブラウザは音声認識に対応していません（Safariで開いてください）');return true}
+  let started=false,heard=false;
   try{try{speechSynthesis.cancel()}catch(e){}
-    rec=new SR();rec.lang='ja-JP';rec.interimResults=true;rec.continuous=false;rec.maxAlternatives=1;recDone=false;recLast='';
-    rec.onresult=e=>{let fin='',part='';for(let i=0;i<e.results.length;i++){const r=e.results[i];if(r.isFinal)fin+=r[0].transcript;else part+=r[0].transcript}
-      if(fin){try{rec.stop()}catch(_){}recFinish(fin);return}
-      recLast=part;vPartial=part;const el=document.getElementById('vpart');if(el)el.textContent=part;
-      clearTimeout(recT);recT=setTimeout(()=>{try{rec.stop()}catch(_){}recFinish(recLast)},1300)};
-    rec.onerror=e=>{if(e.error==='not-allowed'||e.error==='service-not-allowed'){srBlocked=true;recDone=true;toast('マイクか音声認識が許可されていません。キーボードのマイクで入力できます');vbar=true}
-      else if(e.error==='no-speech'){recDone=true;toast('聞き取れませんでした。もう一度マイクを押してください')}};
-    rec.onend=()=>{listening=false;if(!recDone)recFinish(recLast);vbarShow();if(vbar){const i=document.getElementById('vin');if(i)i.focus()}};
-    rec.start();listening=true;vPartial='';vbarShow();return true;
-  }catch(e){return false}
+    const me=rec=new SR();rec.lang='ja-JP';rec.interimResults=true;rec.continuous=false;rec.maxAlternatives=1;recDone=false;recLast='';
+    const cur=()=>rec===me;
+    const mark=t=>{if(!cur())return;started=true;stage(t)};
+    rec.onstart=()=>mark('マイクON・話してください');rec.onaudiostart=()=>mark('録音中…');rec.onsoundstart=()=>mark('音を検出');rec.onspeechstart=()=>{if(!cur())return;heard=true;mark('声を検出・認識中…')};
+    rec.onresult=e=>{if(!cur())return;started=true;heard=true;let fin='',part='';for(let i=0;i<e.results.length;i++){const r=e.results[i];if(r.isFinal)fin+=r[0].transcript;else part+=r[0].transcript}
+      if(fin){clearTimeout(rec._max);try{rec.stop()}catch(_){}recFinish(fin);return}
+      recLast=part;vPartial=part;const el=document.getElementById('vpart');if(el)el.textContent=part;stage('認識中…');
+      clearTimeout(recT);recT=setTimeout(()=>{try{rec.stop()}catch(_){}recFinish(recLast)},1200)};
+    rec.onspeechend=()=>{if(!cur())return;stage('確定中…');setTimeout(()=>{if(!recDone){try{rec.stop()}catch(_){}}},700)};
+    rec.onerror=e=>{if(!cur())return;const code=e&&e.error||'unknown';
+      if(code==='no-speech')return recFail('聞き取れませんでした。マイクを押して、すぐ話してください');
+      if(code==='aborted'&&recDone)return;
+      recFail(`音声認識エラー（${code}）：${SRERR[code]||'もう一度マイクを押してください'}`)};
+    rec.onend=()=>{if(!cur())return;listening=false;clearTimeout(me._wd);clearTimeout(me._max);if(!recDone){if(recLast)recFinish(recLast);else{recDone=true;toast(heard?'うまく聞き取れませんでした。もう一度どうぞ':'声が届きませんでした。マイクを押してから話してください')}}vbarShow()};
+    listening=true;vPartial='';vbarShow();stage('マイクを準備中…');
+    rec.start();
+    me._wd=setTimeout(()=>{if(cur()&&!started&&listening)recFail('音声認識が始まりませんでした。「設定」→「Siri」をオンにして、Safariを開き直してください')},6000);
+    me._max=setTimeout(()=>{if(cur()&&listening&&!recDone){stage('確定中…');try{rec.stop()}catch(_){}setTimeout(()=>{if(cur()&&!recDone){if(recLast)recFinish(recLast);else recFail('聞き取れませんでした。もう一度マイクを押してください')}},1500)}},7000);
+    return true;
+  }catch(e){recFail(`音声認識を開始できませんでした（${e&&e.name||e}）`);return true}
 }
+
 function vbarShow(){
   const el=document.getElementById('vbar'),mb=document.getElementById('mMic');mb.classList.toggle('on',listening||vbar);
-  if(listening){el.hidden=false;el.className='vbar on';el.innerHTML=`<span class="vdot"></span><span id="vpart" class="vp"></span><button data-a="mic">停止</button>`;document.getElementById('vpart').textContent=vPartial||(rec?'話してください…「コール」「レイズ 600」':'聞き取り中…「コール」「レイズ 600」など');return}
-  if(vbar){if(!document.getElementById('vin')){el.hidden=false;el.className='vbar';el.innerHTML=`${MICSVG}<input id="vin" type="text" enterkeyhint="go" autocomplete="off" placeholder="キーボードのマイクで話す（例：コール／レイズ600）" aria-label="音声入力"><button data-a="vgo">実行</button><button data-a="vclose" aria-label="閉じる">×</button>`;vDone=0}return}
+  if(listening){el.hidden=false;el.className='vbar on';el.innerHTML=`<span class="vdot"></span><span class="vcol"><span id="vpart" class="vp"></span><small id="vstage" class="vst"></small></span><button data-a="mic">停止</button>`;stage(recStage);document.getElementById('vpart').textContent=vPartial||'「コール」「レイズ 600」など';return}
+  if(vbar){if(!document.getElementById('vin')){el.hidden=false;el.className='vbar';el.innerHTML=`<div id="vnote" class="vnote" ${vNote?'':'hidden'}></div>${MICSVG}<input id="vin" type="text" enterkeyhint="go" autocomplete="off" placeholder="キーボードのマイクで話す（例：コール／レイズ600）" aria-label="音声入力"><button data-a="vgo">実行</button><button data-a="vclose" aria-label="閉じる">×</button>`;vDone=0;setNote(vNote)}else setNote(vNote);return}
   el.hidden=true;el.innerHTML='';
 }
 function vProcess(clear){const i=document.getElementById('vin');if(!i)return;const t=i.value.slice(vDone).trim();vDone=i.value.length;if(t)voiceCmd(t);if(clear){i.value='';vDone=0}}
